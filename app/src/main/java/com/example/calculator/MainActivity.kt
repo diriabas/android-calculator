@@ -1,10 +1,12 @@
 package com.example.calculator
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -38,23 +40,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.math.BigDecimal
+import java.math.RoundingMode
 
-private val Bg = Color(0xFF121212)
-private val DisplayBg = Color(0xFF0D0D0D)
-private val KeyBg = Color(0xFF2C2C2C)
-private val OpBg = Color(0xFF3B3B4F)
-private val FnBg = Color(0xFF333333)
-private val EqBg = Color(0xFF5C7CFA)
-private val PanelBg = Color(0xFF1E1E1E)
-private val SelectedBg = Color(0xFF1B1B26)
+private val Bg = Color(0xFF161A22)
+private val KeyLight = Color(0xFF2C3446)
+private val KeyDark = Color(0xFF242938)
+private val Green = Color(0xFF2FA84F)
+private val GreenText = Color(0xFF4CAF50)
+private val PanelBg = Color(0xFF1E2430)
+private val Muted = Color(0xFFB0B5C0)
 
 private const val PREFS = "calculator"
 private const val HISTORY_KEY = "history"
 private const val TAPE_KEY = "tape"
 private const val HISTORY_LIMIT = 50
+private const val UNDO_LIMIT = 100
 
 private fun loadLines(ctx: Context, key: String): List<String> =
     ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -69,11 +73,56 @@ private fun saveList(ctx: Context, key: String, list: List<String>) {
         .apply()
 }
 
-private fun sizeFor(len: Int): TextUnit = when {
-    len <= 9 -> 36.sp
-    len <= 13 -> 30.sp
-    len <= 18 -> 24.sp
-    else -> 18.sp
+private fun group(num: String): String {
+    val dot = num.indexOf('.')
+    val int = if (dot >= 0) num.substring(0, dot) else num
+    val frac = if (dot >= 0) num.substring(dot + 1) else null
+    val grouped = int.reversed().chunked(3).joinToString("\u202F").reversed()
+    return if (frac != null) grouped + "," + frac else grouped
+}
+
+private fun formatExpr(s: String): String {
+    val sb = StringBuilder()
+    var i = 0
+    while (i < s.length) {
+        val c = s[i]
+        when {
+            c.isDigit() || c == '.' -> {
+                val start = i
+                while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++
+                sb.append(group(s.substring(start, i)))
+            }
+            c in "+-*/" -> {
+                val prev = sb.lastOrNull()
+                val binary = prev != null && (prev.isDigit() || prev == ')' || prev == '%' || prev == ',')
+                val sym = when (c) {
+                    '*' -> "×"
+                    '/' -> "÷"
+                    '-' -> "−"
+                    else -> "+"
+                }
+                if (binary) sb.append(' ').append(sym).append(' ') else sb.append(sym)
+                i++
+            }
+            c == '%' -> {
+                sb.append(" %")
+                i++
+            }
+            else -> {
+                sb.append(c)
+                i++
+            }
+        }
+    }
+    return sb.toString()
+}
+
+private fun formatResult(r: String): String {
+    if (r == "Ошибка") return r
+    val bd = BigDecimal(r)
+    val scale = if (bd.signum() == 0 || bd.abs() >= BigDecimal("0.01")) 2 else 6
+    val plain = bd.setScale(scale, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+    return group(plain)
 }
 
 class MainActivity : ComponentActivity() {
@@ -84,14 +133,6 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class Kind { NUM, OP, FN, EQ }
-
-private val rows = listOf(
-    listOf("C" to Kind.FN, "⌫" to Kind.FN, "%" to Kind.OP, "÷" to Kind.OP),
-    listOf("7" to Kind.NUM, "8" to Kind.NUM, "9" to Kind.NUM, "×" to Kind.OP),
-    listOf("4" to Kind.NUM, "5" to Kind.NUM, "6" to Kind.NUM, "−" to Kind.OP),
-    listOf("1" to Kind.NUM, "2" to Kind.NUM, "3" to Kind.NUM, "+" to Kind.OP),
-    listOf("0" to Kind.NUM, "." to Kind.NUM, "=" to Kind.EQ)
-)
 
 @Composable
 fun CalculatorScreen() {
@@ -107,6 +148,7 @@ fun CalculatorScreen() {
             if (isEmpty()) add("")
         }
     }
+    val undoStack = remember { mutableStateListOf<String>() }
     var sel by remember { mutableStateOf(lines.lastIndex) }
     var showHistory by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -119,6 +161,7 @@ fun CalculatorScreen() {
         "÷" -> "/"
         "×" -> "*"
         "−" -> "-"
+        "," -> "."
         else -> label
     }
 
@@ -150,10 +193,10 @@ fun CalculatorScreen() {
         val t = lines[sel]
         val r = computeRows(lines.toList())[i].result
         if (r == null || r == "Ошибка") return
-        if (t.isEmpty() || t.last() in "+-*/") setText(t + "#" + (i + 1))
+        if (t.isEmpty() || t.last() in "+-*/(") setText(t + "#" + (i + 1))
     }
 
-    fun onKey(label: String) {
+    fun handleKey(label: String) {
         val t = lines[sel]
         when (label) {
             "C" -> {
@@ -172,9 +215,21 @@ fun CalculatorScreen() {
             }
             "=" -> finishLine()
             "%" -> {
-                if (t.isEmpty() || t.last() in "+-*/.%") return
+                if (t.isEmpty() || t.last() in "+-*/.%(") return
                 setText(t + "%")
                 finishLine()
+            }
+            "(" -> {
+                if (t.isEmpty() || t.last() in "+-*/(") setText(t + "(")
+            }
+            ")" -> {
+                val open = t.count { it == '(' } - t.count { it == ')' }
+                if (open > 0 && t.isNotEmpty() && (t.last().isDigit() || t.last() == ')')) setText(t + ")")
+            }
+            "00" -> {
+                if (t.isEmpty()) return
+                if (Regex(".*#\\d+$").matches(t)) return
+                if (t.last().isDigit() || t.last() == '.') setText(t + "00")
             }
             else -> {
                 val c = internal(label)
@@ -188,9 +243,14 @@ fun CalculatorScreen() {
                         }
                         return
                     }
+                    if (t.last() == '(') {
+                        if (c == "-") setText(t + c)
+                        return
+                    }
                     if (t == "-") return
                     setText(if (t.last() in "+-*/") t.dropLast(1) + c else t + c)
                 } else {
+                    if (t.isNotEmpty() && t.last() == ')') return
                     if (Regex(".*#\\d+$").matches(t)) return
                     if (c == "." && '.' in t.takeLastWhile { it.isDigit() || it == '.' }) return
                     setText(t + c)
@@ -199,85 +259,116 @@ fun CalculatorScreen() {
         }
     }
 
+    fun snapshot() = lines.joinToString("\n") + "|" + sel
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        val s = undoStack.removeAt(undoStack.size - 1)
+        val idx = s.lastIndexOf('|')
+        val restored = s.substring(0, idx).split("\n")
+        lines.clear()
+        lines.addAll(restored)
+        sel = s.substring(idx + 1).toInt().coerceIn(0, lines.lastIndex)
+        saveList(ctx, TAPE_KEY, lines)
+    }
+
+    fun onKey(label: String) {
+        if (label == "↶") {
+            undo()
+            return
+        }
+        val before = snapshot()
+        handleKey(label)
+        if (snapshot() != before) {
+            undoStack.add(before)
+            if (undoStack.size > UNDO_LIMIT) undoStack.removeAt(0)
+        }
+    }
+
     val tapeRows = computeRows(lines.toList())
 
+    fun share() {
+        val text = lines.indices
+            .filter { lines[it].isNotBlank() && tapeRows[it].result != null }
+            .joinToString("\n") { i ->
+                formatExpr(tapeRows[i].resolved ?: lines[i]) + " = " + formatResult(tapeRows[i].result!!)
+            }
+        if (text.isEmpty()) return
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        ctx.startActivity(Intent.createChooser(intent, null))
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(Bg)) {
-        Column(
-            modifier = Modifier.fillMaxSize().systemBarsPadding().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Column(
+        Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
+            Row(
                 modifier = Modifier
-                    .weight(1f)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(DisplayBg)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .pointerInput(Unit) {
-                            var total = 0f
-                            detectVerticalDragGestures(
-                                onDragStart = { total = 0f },
-                                onDragEnd = { if (total > 60f) showHistory = true },
-                                onVerticalDrag = { _, dy -> total += dy }
-                            )
-                        }
-                        .clickable { showHistory = true }
-                        .padding(vertical = 10.dp),
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Text(text = "⌄ Память", color = Color(0xFF777777), fontSize = 14.sp)
-                }
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp)
-                ) {
-                    itemsIndexed(lines) { i, t ->
-                        val res = tapeRows.getOrNull(i)?.result
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 2.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (i == sel) SelectedBg else Color.Transparent)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalAlignment = Alignment.End
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().clickable { sel = i },
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(text = "" + (i + 1), color = Color(0xFF5C7CFA), fontSize = 14.sp)
-                                Spacer(modifier = Modifier.weight(1f))
-                                Text(
-                                    text = t.pretty(),
-                                    color = Color(0xFF9A9A9A),
-                                    fontSize = if (t.length <= 20) 20.sp else 15.sp
-                                )
-                            }
-                            Text(
-                                text = res ?: (if (t.isEmpty()) "0" else " "),
-                                color = if (res != null) Color(0xFFF5F5F5) else Color(0xFF555555),
-                                fontSize = sizeFor(res.orEmpty().length),
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.clickable { link(i) }
-                            )
-                        }
+                    .pointerInput(Unit) {
+                        var total = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { total = 0f },
+                            onDragEnd = { if (total > 60f) showHistory = true },
+                            onVerticalDrag = { _, dy -> total += dy }
+                        )
                     }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Память",
+                    color = Muted,
+                    fontSize = 16.sp,
+                    modifier = Modifier.clickable { showHistory = true }.padding(12.dp)
+                )
+                Text(
+                    text = "Поделиться",
+                    color = Muted,
+                    fontSize = 16.sp,
+                    modifier = Modifier.clickable { share() }.padding(12.dp)
+                )
+            }
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)
+            ) {
+                itemsIndexed(lines) { i, t ->
+                    val row = tapeRows.getOrNull(i)
+                    val expr = formatExpr(row?.resolved ?: t)
+                    val res = row?.result?.let { formatResult(it) }
+                    TapeLine(
+                        expr = expr,
+                        result = res,
+                        selected = i == sel,
+                        onExpr = { sel = i },
+                        onResult = { link(i) }
+                    )
                 }
             }
 
-            rows.forEach { row ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    row.forEach { (label, kind) ->
-                        Key(label, kind, Modifier.weight(1f)) { onKey(label) }
+            Column(modifier = Modifier.fillMaxWidth()) {
+                KeyRow(listOf("↶" to Kind.FN, "C" to Kind.FN, "⌫" to Kind.FN, "÷" to Kind.OP), ::onKey)
+                KeyRow(listOf("(" to Kind.NUM, ")" to Kind.NUM, "%" to Kind.NUM, "×" to Kind.OP), ::onKey)
+                KeyRow(listOf("7" to Kind.NUM, "8" to Kind.NUM, "9" to Kind.NUM, "−" to Kind.OP), ::onKey)
+                KeyRow(listOf("4" to Kind.NUM, "5" to Kind.NUM, "6" to Kind.NUM, "+" to Kind.OP), ::onKey)
+                Row(modifier = Modifier.fillMaxWidth().height(144.dp)) {
+                    Column(modifier = Modifier.weight(3f)) {
+                        Row(modifier = Modifier.weight(1f)) {
+                            listOf("1", "2", "3").forEach { l ->
+                                KeyBox(l, Kind.NUM, Modifier.weight(1f).fillMaxHeight(), ::onKey)
+                            }
+                        }
+                        Row(modifier = Modifier.weight(1f)) {
+                            listOf("0", "00", ",").forEach { l ->
+                                KeyBox(l, Kind.NUM, Modifier.weight(1f).fillMaxHeight(), ::onKey)
+                            }
+                        }
                     }
+                    KeyBox("=", Kind.EQ, Modifier.weight(1f).fillMaxHeight(), ::onKey)
                 }
             }
         }
@@ -288,7 +379,7 @@ fun CalculatorScreen() {
                 modifier = Modifier.align(Alignment.TopCenter),
                 onPick = { result ->
                     val t = lines[sel]
-                    if (t.isEmpty() || t.last() in "+-*/") setText(t + result)
+                    if (t.isEmpty() || t.last() in "+-*/(") setText(t + result)
                     showHistory = false
                 },
                 onClear = {
@@ -298,6 +389,101 @@ fun CalculatorScreen() {
                 onClose = { showHistory = false }
             )
         }
+    }
+}
+
+@Composable
+private fun TapeLine(
+    expr: String,
+    result: String?,
+    selected: Boolean,
+    onExpr: () -> Unit,
+    onResult: () -> Unit
+) {
+    val total = expr.length + (result?.length ?: 0)
+    val size = when {
+        total <= 14 -> 40.sp
+        total <= 20 -> 32.sp
+        total <= 28 -> 26.sp
+        else -> 20.sp
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (expr.isEmpty() && result == null) {
+            if (selected) {
+                Text(text = "0", color = Color(0xFF5E6575), fontSize = size, fontWeight = FontWeight.Light)
+            }
+        } else {
+            Text(
+                text = expr,
+                color = Color(0xFFE6E8EC),
+                fontSize = size,
+                fontWeight = FontWeight.Light,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.clickable(onClick = onExpr)
+            )
+            if (result != null) {
+                Text(
+                    text = " = ",
+                    color = Muted,
+                    fontSize = size,
+                    fontWeight = FontWeight.Light,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) Green else Color.Transparent)
+                        .clickable(onClick = onResult)
+                        .padding(horizontal = 6.dp)
+                ) {
+                    Text(
+                        text = result,
+                        color = if (selected) Color.White else GreenText,
+                        fontSize = size,
+                        fontWeight = FontWeight.Light,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyRow(keys: List<Pair<String, Kind>>, onKey: (String) -> Unit) {
+    Row(modifier = Modifier.fillMaxWidth().height(72.dp)) {
+        keys.forEach { (label, kind) ->
+            KeyBox(label, kind, Modifier.weight(1f).fillMaxHeight(), onKey)
+        }
+    }
+}
+
+@Composable
+private fun KeyBox(label: String, kind: Kind, modifier: Modifier, onKey: (String) -> Unit) {
+    val bg = when (kind) {
+        Kind.NUM -> KeyLight
+        Kind.OP, Kind.FN -> KeyDark
+        Kind.EQ -> Green
+    }
+    val fg = when (kind) {
+        Kind.OP, Kind.EQ -> Color.White
+        else -> Color(0xFFC9CED8)
+    }
+    Box(
+        modifier = modifier
+            .background(bg)
+            .border(0.5.dp, Bg)
+            .clickable { onKey(label) },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text = label, color = fg, fontSize = 28.sp, fontWeight = FontWeight.Light)
     }
 }
 
@@ -350,7 +536,7 @@ private fun HistoryPanel(
         }
         Spacer(modifier = Modifier.height(12.dp))
         if (entries.isEmpty()) {
-            Text(text = "Память пуста", color = Color(0xFF777777), fontSize = 16.sp)
+            Text(text = "Память пуста", color = Muted, fontSize = 16.sp)
         } else {
             LazyColumn(modifier = Modifier.fillMaxWidth()) {
                 items(entries) { entry ->
@@ -364,13 +550,13 @@ private fun HistoryPanel(
                             horizontalAlignment = Alignment.End
                         ) {
                             Text(
-                                text = parts[0].pretty(),
-                                color = Color(0xFF777777),
+                                text = formatExpr(parts[0]),
+                                color = Muted,
                                 fontSize = 16.sp
                             )
                             Text(
-                                text = "= " + parts[1],
-                                color = Color(0xFFF5F5F5),
+                                text = "= " + formatResult(parts[1]),
+                                color = GreenText,
                                 fontSize = 26.sp
                             )
                         }
@@ -378,27 +564,5 @@ private fun HistoryPanel(
                 }
             }
         }
-    }
-}
-
-private fun String.pretty() = replace('*', '×').replace('/', '÷').replace('-', '−')
-
-@Composable
-private fun Key(label: String, kind: Kind, modifier: Modifier, onClick: () -> Unit) {
-    val (bg, fg) = when (kind) {
-        Kind.NUM -> KeyBg to Color(0xFFEEEEEE)
-        Kind.OP -> OpBg to Color(0xFF9DB4FF)
-        Kind.FN -> FnBg to Color(0xFFFF8A80)
-        Kind.EQ -> EqBg to Color.White
-    }
-    Box(
-        modifier = modifier
-            .height(68.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(bg)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(text = label, color = fg, fontSize = 26.sp)
     }
 }

@@ -41,10 +41,17 @@ private class Parser(private val s: String) {
     }
 
     private fun number(): Double {
+        var v: Double
+        if (i < s.length && s[i] == '(') {
+            i++
+            v = expr()
+            if (i < s.length && s[i] == ')') i++
+        } else {
+            val start = i
+            while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++
+            v = s.substring(start, i).toDouble()
+        }
         lastPct = false
-        val start = i
-        while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++
-        var v = s.substring(start, i).toDouble()
         while (i < s.length && s[i] == '%') {
             i++
             v /= 100
