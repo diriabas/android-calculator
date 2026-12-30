@@ -1,23 +1,32 @@
 package com.example.calculator
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -25,6 +34,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -35,6 +46,25 @@ private val KeyBg = Color(0xFF2C2C2C)
 private val OpBg = Color(0xFF3B3B4F)
 private val FnBg = Color(0xFF333333)
 private val EqBg = Color(0xFF5C7CFA)
+private val PanelBg = Color(0xFF1E1E1E)
+
+private const val PREFS = "calculator"
+private const val HISTORY_KEY = "history"
+private const val HISTORY_LIMIT = 50
+
+private fun loadHistory(ctx: Context): List<String> =
+    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .getString(HISTORY_KEY, "")
+        .orEmpty()
+        .split("\n")
+        .filter { it.isNotBlank() }
+
+private fun saveHistory(ctx: Context, list: List<String>) {
+    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .edit()
+        .putString(HISTORY_KEY, list.joinToString("\n"))
+        .apply()
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -55,6 +85,9 @@ private val rows = listOf(
 
 @Composable
 fun CalculatorScreen() {
+    val ctx = LocalContext.current
+    val history = remember { mutableStateListOf<String>().apply { addAll(loadHistory(ctx)) } }
+    var showHistory by remember { mutableStateOf(false) }
     var expr by remember { mutableStateOf("") }
     var done by remember { mutableStateOf("") }
     var fresh by remember { mutableStateOf(false) }
@@ -71,8 +104,15 @@ fun CalculatorScreen() {
             "C" -> { expr = ""; done = ""; fresh = false }
             "⌫" -> { expr = expr.dropLast(1); fresh = false }
             "=" -> {
+                if (fresh) return
                 val r = evaluate(expr)
                 if (r != null) {
+                    val isAction = expr.drop(1).any { it in "+-*/%" }
+                    if (isAction && r != "Ошибка") {
+                        history.add(0, expr + "\t" + r)
+                        while (history.size > HISTORY_LIMIT) history.removeAt(history.size - 1)
+                        saveHistory(ctx, history)
+                    }
                     done = expr.pretty() + " ="
                     expr = if (r == "Ошибка") "" else r
                     fresh = r != "Ошибка"
@@ -82,7 +122,7 @@ fun CalculatorScreen() {
                 val c = internal(label)
                 val isOp = c in listOf("+", "-", "*", "/")
                 if (fresh) {
-                    if (!isOp && c != "%") expr = ""
+                    expr = ""
                     fresh = false
                 }
                 if (expr.isEmpty() && c != "-" && (isOp || c == "%")) return
@@ -95,42 +135,150 @@ fun CalculatorScreen() {
 
     val preview = if (expr.isEmpty()) "0" else (evaluate(expr) ?: expr.pretty())
 
-    Column(
-        modifier = Modifier.fillMaxSize().background(Bg).systemBarsPadding().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    Box(modifier = Modifier.fillMaxSize().background(Bg)) {
         Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(DisplayBg)
-                .padding(20.dp),
-            verticalArrangement = Arrangement.Bottom,
-            horizontalAlignment = Alignment.End
+            modifier = Modifier.fillMaxSize().systemBarsPadding().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = if (done.isNotEmpty()) done else expr.pretty(),
-                color = Color(0xFF777777),
-                fontSize = 20.sp,
-                textAlign = TextAlign.End
-            )
-            Text(
-                text = preview,
-                color = Color(0xFFF5F5F5),
-                fontSize = 48.sp,
-                textAlign = TextAlign.End,
-                maxLines = 1
-            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(DisplayBg)
+                    .pointerInput(Unit) {
+                        var total = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { total = 0f },
+                            onDragEnd = { if (total > 120f) showHistory = true },
+                            onVerticalDrag = { _, dy -> total += dy }
+                        )
+                    }
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.Bottom,
+                horizontalAlignment = Alignment.End
+            ) {
+                Text(
+                    text = if (done.isNotEmpty()) done else expr.pretty(),
+                    color = Color(0xFF777777),
+                    fontSize = 20.sp,
+                    textAlign = TextAlign.End
+                )
+                Text(
+                    text = preview,
+                    color = Color(0xFFF5F5F5),
+                    fontSize = 48.sp,
+                    textAlign = TextAlign.End,
+                    maxLines = 1
+                )
+            }
+
+            rows.forEach { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    row.forEach { (label, kind) ->
+                        Key(label, kind, Modifier.weight(1f)) { onKey(label) }
+                    }
+                }
+            }
         }
 
-        rows.forEach { row ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                row.forEach { (label, kind) ->
-                    Key(label, kind, Modifier.weight(1f)) { onKey(label) }
+        if (showHistory) {
+            HistoryPanel(
+                entries = history,
+                modifier = Modifier.align(Alignment.TopCenter),
+                onPick = { result ->
+                    expr = result
+                    done = ""
+                    fresh = false
+                    showHistory = false
+                },
+                onClear = {
+                    history.clear()
+                    saveHistory(ctx, history)
+                },
+                onClose = { showHistory = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun HistoryPanel(
+    entries: List<String>,
+    modifier: Modifier,
+    onPick: (String) -> Unit,
+    onClear: () -> Unit,
+    onClose: () -> Unit
+) {
+    var total by remember { mutableStateOf(0f) }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .fillMaxHeight(0.7f)
+            .clip(RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp))
+            .background(PanelBg)
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragStart = { total = 0f },
+                    onDragEnd = { if (total < -120f) onClose() },
+                    onVerticalDrag = { _, dy -> total += dy }
+                )
+            }
+            .systemBarsPadding()
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(text = "Память", color = Color(0xFFF5F5F5), fontSize = 22.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Очистить",
+                    color = Color(0xFFFF8A80),
+                    fontSize = 16.sp,
+                    modifier = Modifier.clickable(onClick = onClear).padding(8.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "✕",
+                    color = Color(0xFFEEEEEE),
+                    fontSize = 20.sp,
+                    modifier = Modifier.clickable(onClick = onClose).padding(8.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        if (entries.isEmpty()) {
+            Text(text = "Память пуста", color = Color(0xFF777777), fontSize = 16.sp)
+        } else {
+            LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                items(entries) { entry ->
+                    val parts = entry.split("\t")
+                    if (parts.size == 2) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPick(parts[1]) }
+                                .padding(vertical = 10.dp),
+                            horizontalAlignment = Alignment.End
+                        ) {
+                            Text(
+                                text = parts[0].pretty(),
+                                color = Color(0xFF777777),
+                                fontSize = 16.sp
+                            )
+                            Text(
+                                text = "= " + parts[1],
+                                color = Color(0xFFF5F5F5),
+                                fontSize = 26.sp
+                            )
+                        }
+                    }
                 }
             }
         }
