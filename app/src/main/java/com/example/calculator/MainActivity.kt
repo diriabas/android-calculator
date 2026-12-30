@@ -57,6 +57,7 @@ private val rows = listOf(
 fun CalculatorScreen() {
     var expr by remember { mutableStateOf("") }
     var done by remember { mutableStateOf("") }
+    var fresh by remember { mutableStateOf(false) }
 
     fun internal(label: String) = when (label) {
         "÷" -> "/"
@@ -67,18 +68,23 @@ fun CalculatorScreen() {
 
     fun onKey(label: String) {
         when (label) {
-            "C" -> { expr = ""; done = "" }
-            "⌫" -> expr = expr.dropLast(1)
+            "C" -> { expr = ""; done = ""; fresh = false }
+            "⌫" -> { expr = expr.dropLast(1); fresh = false }
             "=" -> {
                 val r = evaluate(expr)
                 if (r != null) {
                     done = expr.pretty() + " ="
                     expr = if (r == "Ошибка") "" else r
+                    fresh = r != "Ошибка"
                 }
             }
             else -> {
                 val c = internal(label)
                 val isOp = c in listOf("+", "-", "*", "/")
+                if (fresh) {
+                    if (!isOp && c != "%") expr = ""
+                    fresh = false
+                }
                 if (expr.isEmpty() && c != "-" && (isOp || c == "%")) return
                 if (isOp && expr.isNotEmpty() && expr.last() in "+-*/") expr = expr.dropLast(1)
                 expr += c

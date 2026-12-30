@@ -5,12 +5,15 @@ import java.math.RoundingMode
 
 private class Parser(private val s: String) {
     var i = 0
+    private var lastPct = false
+    private var termPct = false
 
     fun expr(): Double {
         var v = term()
         while (i < s.length && (s[i] == '+' || s[i] == '-')) {
             val op = s[i++]
-            val t = term()
+            var t = term()
+            if (termPct) t *= v
             v = if (op == '+') v + t else v - t
         }
         return v
@@ -18,11 +21,14 @@ private class Parser(private val s: String) {
 
     private fun term(): Double {
         var v = unary()
+        var pctOnly = lastPct
         while (i < s.length && (s[i] == '*' || s[i] == '/')) {
             val op = s[i++]
             val t = unary()
             v = if (op == '*') v * t else v / t
+            pctOnly = false
         }
+        termPct = pctOnly
         return v
     }
 
@@ -35,12 +41,14 @@ private class Parser(private val s: String) {
     }
 
     private fun number(): Double {
+        lastPct = false
         val start = i
         while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++
         var v = s.substring(start, i).toDouble()
         while (i < s.length && s[i] == '%') {
             i++
             v /= 100
+            lastPct = true
         }
         return v
     }
