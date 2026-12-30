@@ -21,9 +21,12 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,7 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -46,23 +49,31 @@ private val OpBg = Color(0xFF3B3B4F)
 private val FnBg = Color(0xFF333333)
 private val EqBg = Color(0xFF5C7CFA)
 private val PanelBg = Color(0xFF1E1E1E)
+private val SelectedBg = Color(0xFF1B1B26)
 
 private const val PREFS = "calculator"
 private const val HISTORY_KEY = "history"
+private const val TAPE_KEY = "tape"
 private const val HISTORY_LIMIT = 50
 
-private fun loadHistory(ctx: Context): List<String> =
+private fun loadLines(ctx: Context, key: String): List<String> =
     ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        .getString(HISTORY_KEY, "")
+        .getString(key, "")
         .orEmpty()
         .split("\n")
-        .filter { it.isNotBlank() }
 
-private fun saveHistory(ctx: Context, list: List<String>) {
+private fun saveList(ctx: Context, key: String, list: List<String>) {
     ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         .edit()
-        .putString(HISTORY_KEY, list.joinToString("\n"))
+        .putString(key, list.joinToString("\n"))
         .apply()
+}
+
+private fun sizeFor(len: Int): TextUnit = when {
+    len <= 9 -> 36.sp
+    len <= 13 -> 30.sp
+    len <= 18 -> 24.sp
+    else -> 18.sp
 }
 
 class MainActivity : ComponentActivity() {
@@ -85,11 +96,24 @@ private val rows = listOf(
 @Composable
 fun CalculatorScreen() {
     val ctx = LocalContext.current
-    val history = remember { mutableStateListOf<String>().apply { addAll(loadHistory(ctx)) } }
+    val history = remember {
+        mutableStateListOf<String>().apply {
+            addAll(loadLines(ctx, HISTORY_KEY).filter { it.isNotBlank() })
+        }
+    }
+    val lines = remember {
+        mutableStateListOf<String>().apply {
+            addAll(loadLines(ctx, TAPE_KEY))
+            if (isEmpty()) add("")
+        }
+    }
+    var sel by remember { mutableStateOf(lines.lastIndex) }
     var showHistory by remember { mutableStateOf(false) }
-    var expr by remember { mutableStateOf("") }
-    var done by remember { mutableStateOf("") }
-    var fresh by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(lines.size, sel) {
+        if (sel in lines.indices) listState.animateScrollToItem(sel)
+    }
 
     fun internal(label: String) = when (label) {
         "÷" -> "/"
@@ -98,54 +122,84 @@ fun CalculatorScreen() {
         else -> label
     }
 
-    fun finish(e: String) {
-        val r = evaluate(e) ?: return
-        val isAction = e.drop(1).any { it in "+-*/%" }
-        if (isAction && r != "Ошибка") {
+    fun setText(t: String) {
+        lines[sel] = t
+        saveList(ctx, TAPE_KEY, lines)
+    }
+
+    fun finishLine() {
+        val row = computeRows(lines.toList())[sel]
+        val r = row.result ?: return
+        val e = row.resolved ?: return
+        if (r == "Ошибка") return
+        if (e.drop(1).any { it in "+-*/%" }) {
             history.add(0, e + "\t" + r)
             while (history.size > HISTORY_LIMIT) history.removeAt(history.size - 1)
-            saveHistory(ctx, history)
+            saveList(ctx, HISTORY_KEY, history)
         }
-        done = e.pretty() + " ="
-        expr = if (r == "Ошибка") "" else r
-        fresh = r != "Ошибка"
+        if (lines.last().isNotEmpty()) lines.add("")
+        sel = lines.lastIndex
+        saveList(ctx, TAPE_KEY, lines)
+    }
+
+    fun link(i: Int) {
+        if (i >= sel) {
+            sel = i
+            return
+        }
+        val t = lines[sel]
+        val r = computeRows(lines.toList())[i].result
+        if (r == null || r == "Ошибка") return
+        if (t.isEmpty() || t.last() in "+-*/") setText(t + "#" + (i + 1))
     }
 
     fun onKey(label: String) {
+        val t = lines[sel]
         when (label) {
-            "C" -> { expr = ""; done = ""; fresh = false }
-            "⌫" -> { expr = expr.dropLast(1); fresh = false }
-            "=" -> {
-                if (fresh) return
-                finish(expr)
+            "C" -> {
+                if (t.isNotEmpty()) {
+                    setText("")
+                } else {
+                    lines.clear()
+                    lines.add("")
+                    sel = 0
+                    saveList(ctx, TAPE_KEY, lines)
+                }
             }
+            "⌫" -> {
+                val m = Regex("#\\d+$").find(t)
+                setText(if (m != null) t.removeRange(m.range) else t.dropLast(1))
+            }
+            "=" -> finishLine()
             "%" -> {
-                if (fresh || expr.isEmpty() || expr.last() in "+-*/.%") return
-                finish(expr + "%")
+                if (t.isEmpty() || t.last() in "+-*/.%") return
+                setText(t + "%")
+                finishLine()
             }
             else -> {
                 val c = internal(label)
-                val isOp = c in listOf("+", "-", "*", "/")
-                if (fresh) {
-                    expr = ""
-                    fresh = false
+                if (c in listOf("+", "-", "*", "/")) {
+                    if (t.isEmpty()) {
+                        if (c == "-") {
+                            setText("-")
+                        } else if (sel > 0) {
+                            val prev = computeRows(lines.toList())[sel - 1].result
+                            if (prev != null && prev != "Ошибка") setText("#" + sel + c)
+                        }
+                        return
+                    }
+                    if (t == "-") return
+                    setText(if (t.last() in "+-*/") t.dropLast(1) + c else t + c)
+                } else {
+                    if (Regex(".*#\\d+$").matches(t)) return
+                    if (c == "." && '.' in t.takeLastWhile { it.isDigit() || it == '.' }) return
+                    setText(t + c)
                 }
-                if (expr.isEmpty() && c != "-" && isOp.not() && !c[0].isDigit() && c != ".") return
-                if (expr.isEmpty() && isOp && c != "-") return
-                if (isOp && expr.isNotEmpty() && expr.last() in "+-*/") expr = expr.dropLast(1)
-                expr += c
-                done = ""
             }
         }
     }
 
-    val preview = if (expr.isEmpty()) "0" else (evaluate(expr) ?: expr.pretty())
-    val bigSize = when {
-        preview.length <= 9 -> 48.sp
-        preview.length <= 13 -> 36.sp
-        preview.length <= 18 -> 28.sp
-        else -> 22.sp
-    }
+    val tapeRows = computeRows(lines.toList())
 
     Box(modifier = Modifier.fillMaxSize().background(Bg)) {
         Column(
@@ -158,32 +212,62 @@ fun CalculatorScreen() {
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(DisplayBg)
-                    .pointerInput(Unit) {
-                        var total = 0f
-                        detectVerticalDragGestures(
-                            onDragStart = { total = 0f },
-                            onDragEnd = { if (total > 120f) showHistory = true },
-                            onVerticalDrag = { _, dy -> total += dy }
-                        )
-                    }
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.Bottom,
-                horizontalAlignment = Alignment.End
             ) {
-                Text(
-                    text = if (done.isNotEmpty()) done else expr.pretty(),
-                    color = Color(0xFF777777),
-                    fontSize = 20.sp,
-                    textAlign = TextAlign.End
-                )
-                Text(
-                    text = preview,
-                    color = Color(0xFFF5F5F5),
-                    fontSize = bigSize,
-                    textAlign = TextAlign.End,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            var total = 0f
+                            detectVerticalDragGestures(
+                                onDragStart = { total = 0f },
+                                onDragEnd = { if (total > 60f) showHistory = true },
+                                onVerticalDrag = { _, dy -> total += dy }
+                            )
+                        }
+                        .clickable { showHistory = true }
+                        .padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Text(text = "⌄ Память", color = Color(0xFF777777), fontSize = 14.sp)
+                }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp)
+                ) {
+                    itemsIndexed(lines) { i, t ->
+                        val res = tapeRows.getOrNull(i)?.result
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (i == sel) SelectedBg else Color.Transparent)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.End
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable { sel = i },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(text = "" + (i + 1), color = Color(0xFF5C7CFA), fontSize = 14.sp)
+                                Spacer(modifier = Modifier.weight(1f))
+                                Text(
+                                    text = t.pretty(),
+                                    color = Color(0xFF9A9A9A),
+                                    fontSize = if (t.length <= 20) 20.sp else 15.sp
+                                )
+                            }
+                            Text(
+                                text = res ?: (if (t.isEmpty()) "0" else " "),
+                                color = if (res != null) Color(0xFFF5F5F5) else Color(0xFF555555),
+                                fontSize = sizeFor(res.orEmpty().length),
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.clickable { link(i) }
+                            )
+                        }
+                    }
+                }
             }
 
             rows.forEach { row ->
@@ -203,14 +287,13 @@ fun CalculatorScreen() {
                 entries = history,
                 modifier = Modifier.align(Alignment.TopCenter),
                 onPick = { result ->
-                    expr = result
-                    done = ""
-                    fresh = false
+                    val t = lines[sel]
+                    if (t.isEmpty() || t.last() in "+-*/") setText(t + result)
                     showHistory = false
                 },
                 onClear = {
                     history.clear()
-                    saveHistory(ctx, history)
+                    saveList(ctx, HISTORY_KEY, history)
                 },
                 onClose = { showHistory = false }
             )
