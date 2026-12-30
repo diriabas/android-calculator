@@ -9,7 +9,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -99,24 +98,30 @@ fun CalculatorScreen() {
         else -> label
     }
 
+    fun finish(e: String) {
+        val r = evaluate(e) ?: return
+        val isAction = e.drop(1).any { it in "+-*/%" }
+        if (isAction && r != "Ошибка") {
+            history.add(0, e + "\t" + r)
+            while (history.size > HISTORY_LIMIT) history.removeAt(history.size - 1)
+            saveHistory(ctx, history)
+        }
+        done = e.pretty() + " ="
+        expr = if (r == "Ошибка") "" else r
+        fresh = r != "Ошибка"
+    }
+
     fun onKey(label: String) {
         when (label) {
             "C" -> { expr = ""; done = ""; fresh = false }
             "⌫" -> { expr = expr.dropLast(1); fresh = false }
             "=" -> {
                 if (fresh) return
-                val r = evaluate(expr)
-                if (r != null) {
-                    val isAction = expr.drop(1).any { it in "+-*/%" }
-                    if (isAction && r != "Ошибка") {
-                        history.add(0, expr + "\t" + r)
-                        while (history.size > HISTORY_LIMIT) history.removeAt(history.size - 1)
-                        saveHistory(ctx, history)
-                    }
-                    done = expr.pretty() + " ="
-                    expr = if (r == "Ошибка") "" else r
-                    fresh = r != "Ошибка"
-                }
+                finish(expr)
+            }
+            "%" -> {
+                if (fresh || expr.isEmpty() || expr.last() in "+-*/.%") return
+                finish(expr + "%")
             }
             else -> {
                 val c = internal(label)
@@ -125,7 +130,8 @@ fun CalculatorScreen() {
                     expr = ""
                     fresh = false
                 }
-                if (expr.isEmpty() && c != "-" && (isOp || c == "%")) return
+                if (expr.isEmpty() && c != "-" && isOp.not() && !c[0].isDigit() && c != ".") return
+                if (expr.isEmpty() && isOp && c != "-") return
                 if (isOp && expr.isNotEmpty() && expr.last() in "+-*/") expr = expr.dropLast(1)
                 expr += c
                 done = ""
@@ -134,6 +140,12 @@ fun CalculatorScreen() {
     }
 
     val preview = if (expr.isEmpty()) "0" else (evaluate(expr) ?: expr.pretty())
+    val bigSize = when {
+        preview.length <= 9 -> 48.sp
+        preview.length <= 13 -> 36.sp
+        preview.length <= 18 -> 28.sp
+        else -> 22.sp
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(Bg)) {
         Column(
@@ -167,9 +179,10 @@ fun CalculatorScreen() {
                 Text(
                     text = preview,
                     color = Color(0xFFF5F5F5),
-                    fontSize = 48.sp,
+                    fontSize = bigSize,
                     textAlign = TextAlign.End,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
 
