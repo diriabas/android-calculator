@@ -402,10 +402,11 @@ private fun TapeLine(
 ) {
     val total = expr.length + (result?.length ?: 0)
     val size = when {
-        total <= 14 -> 40.sp
-        total <= 20 -> 32.sp
-        total <= 28 -> 26.sp
-        else -> 20.sp
+        total <= 12 -> 40.sp
+        total <= 16 -> 32.sp
+        total <= 21 -> 26.sp
+        total <= 27 -> 20.sp
+        else -> 16.sp
     }
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -424,7 +425,7 @@ private fun TapeLine(
                 fontWeight = FontWeight.Light,
                 maxLines = 1,
                 softWrap = false,
-                modifier = Modifier.clickable(onClick = onExpr)
+                modifier = Modifier.weight(1f, fill = false).clickable(onClick = onExpr)
             )
             if (result != null) {
                 Text(
